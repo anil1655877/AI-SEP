@@ -1,0 +1,84 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKER_REGISTRY = 'aisep-registry.enterprise.com'
+        IMAGE_NAME      = 'aisep-backend'
+        KUBECONFIG_CREDENTIAL_ID = 'kubernetes-kubeconfig'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Code Linting') {
+            parallel {
+                stage('Backend lint') {
+                    steps {
+                        sh 'pip install flake8 && flake8 backend/app/'
+                    }
+                }
+                stage('Frontend lint') {
+                    steps {
+                        dir('frontend') {
+                            sh 'npm ci && npm run lint'
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Execute Test Suites') {
+            steps {
+                sh 'docker compose -f infrastructure/compose/docker-compose.test.yml up --abort-on-container-exit --build'
+            }
+        }
+
+        stage('Build & Vulnerability Audit') {
+            steps {
+                sh "docker build -t ${DOCKER_REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER} -f infrastructure/docker/backend.Dockerfile backend/"
+                sh "trivy image --exit-code 1 --severity HIGH,CRITICAL ${DOCKER_REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}"
+            }
+        }
+
+        stage('Push Container Image') {
+            when {
+                branch 'main'
+            }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'docker-registry-credentials', usernameVariable: 'USER', passwordVariable: 'PASS')]) {
+                    sh "docker login -u ${USER} -p ${PASS} ${DOCKER_REGISTRY}"
+                    sh "docker push ${DOCKER_REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}"
+                }
+            }
+        }
+
+        stage('Deploy to Kubernetes Staging') {
+            when {
+                branch 'main'
+            }
+            steps {
+                withKubeConfig([credentialsId: "${KUBECONFIG_CREDENTIAL_ID}"]) {
+                    sh 'kubectl apply -f infrastructure/kubernetes/configmap.yml'
+                    sh 'kubectl apply -f infrastructure/kubernetes/secrets.yml'
+                    sh 'kubectl apply -f infrastructure/kubernetes/deployments.yml'
+                    sh 'kubectl apply -f infrastructure/kubernetes/services.yml'
+                    sh 'kubectl apply -f infrastructure/kubernetes/ingress.yml'
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo "Deployment Pipeline Failed. Initiating Rollback..."
+            withKubeConfig([credentialsId: "${KUBECONFIG_CREDENTIAL_ID}"]) {
+                sh 'kubectl rollout undo deployment/backend-deployment'
+                sh 'kubectl rollout undo deployment/frontend-deployment'
+            }
+        }
+    }
+}

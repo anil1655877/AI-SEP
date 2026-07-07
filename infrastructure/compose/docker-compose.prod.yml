@@ -1,0 +1,171 @@
+version: '3.8'
+
+services:
+  # ----------------------------------------------------
+  # Core Platform Data Stores
+  # ----------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: aisep-prod-postgres
+    environment:
+      POSTGRES_DB: aisep_prod
+      POSTGRES_USER: aisep_db_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    secrets:
+      - pg_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+
+  mongodb:
+    image: mongo:7.0
+    container_name: aisep-prod-mongodb
+    environment:
+      MONGO_INITDB_DATABASE: aisep_prod_telemetry
+    volumes:
+      - mongodb_prod_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: aisep-prod-redis
+    command: redis-server --appendonly yes --requirepass_file /run/secrets/redis_password
+    volumes:
+      - redis_prod_data:/data
+    secrets:
+      - redis_password
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------------------
+  # Ingress & Proxy Routing
+  # ----------------------------------------------------
+  nginx:
+    build:
+      context: ../../
+      dockerfile: infrastructure/docker/nginx.Dockerfile
+    container_name: aisep-prod-nginx
+    ports:
+      - "8080:8080"
+      - "8443:8443"
+    depends_on:
+      - backend
+      - frontend
+    volumes:
+      - ../certs:/etc/nginx/certs:ro
+
+  # ----------------------------------------------------
+  # Microservices
+  # ----------------------------------------------------
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: ../infrastructure/docker/backend.Dockerfile
+    container_name: aisep-prod-backend
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://aisep_db_admin:aisep_secure_password@postgres/aisep_prod
+      - MONGO_URL=mongodb://mongodb:27017/aisep_prod_telemetry
+      - REDIS_URL=redis://redis:6379/0
+      - ENVIRONMENT=production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  ai_service:
+    build:
+      context: ../../ai_services
+      dockerfile: ../infrastructure/docker/ai_service.Dockerfile
+    container_name: aisep-prod-ai-service
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - ENVIRONMENT=production
+    depends_on:
+      - redis
+
+  worker:
+    build:
+      context: ../../backend
+      dockerfile: ../infrastructure/docker/worker.Dockerfile
+    container_name: aisep-prod-worker
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://aisep_db_admin:aisep_secure_password@postgres/aisep_prod
+      - MONGO_URL=mongodb://mongodb:27017/aisep_prod_telemetry
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: ../infrastructure/docker/frontend.Dockerfile
+    container_name: aisep-prod-frontend
+    depends_on:
+      - backend
+
+  # ----------------------------------------------------
+  # Observability & Monitoring
+  # ----------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.49.1
+    container_name: aisep-prod-prometheus
+    volumes:
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:10.3.3
+    container_name: aisep-prod-grafana
+    volumes:
+      - ../grafana/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.53
+    container_name: aisep-prod-jaeger
+    ports:
+      - "16686:16686"
+      - "4317:4317" # OTel gRPC
+      - "4318:4318" # OTel HTTP
+
+secrets:
+  pg_password:
+    file: ../security/pg_password.txt
+  redis_password:
+    file: ../security/redis_password.txt
+
+volumes:
+  postgres_prod_data:
+  mongodb_prod_data:
+  redis_prod_data:

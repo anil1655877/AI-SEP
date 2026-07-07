@@ -1,0 +1,60 @@
+version: '3.8'
+
+services:
+  postgres_test:
+    image: postgres:16-alpine
+    container_name: aisep-test-postgres
+    environment:
+      POSTGRES_DB: aisep_test
+      POSTGRES_USER: aisep_test_user
+      POSTGRES_PASSWORD: aisep_test_secure_password
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aisep_test_user -d aisep_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+
+  mongodb_test:
+    image: mongo:7.0
+    container_name: aisep-test-mongodb
+    environment:
+      MONGO_INITDB_DATABASE: aisep_test_telemetry
+    ports:
+      - "27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+
+  redis_test:
+    image: redis:7.2-alpine
+    container_name: aisep-test-redis
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+
+  test_runner:
+    build:
+      context: ../../backend
+      dockerfile: ../infrastructure/docker/backend.Dockerfile
+    container_name: aisep-test-runner
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://aisep_test_user:aisep_test_secure_password@postgres_test/aisep_test
+      - MONGO_URL=mongodb://mongodb_test:27017/aisep_test_telemetry
+      - REDIS_URL=redis://redis_test:6379/0
+      - ENVIRONMENT=testing
+    depends_on:
+      postgres_test:
+        condition: service_healthy
+      mongodb_test:
+        condition: service_healthy
+      redis_test:
+        condition: service_healthy
+    command: ["pytest", "tests/"]

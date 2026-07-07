@@ -1,0 +1,21 @@
+# Python
+venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+test.db
+backend/venv/
+backend/.pytest_cache/
+backend/__pycache__/
+backend/test.db
+
+# Node / React
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Logs & build
+*.log
+.env
+.env.local
+.env.*.local

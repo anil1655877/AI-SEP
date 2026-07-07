@@ -1,0 +1,11 @@
+langchain>=0.1.11
+langchain-community>=0.0.25
+faiss-cpu>=1.8.0
+sentence-transformers>=2.5.1
+openai>=1.13.3
+httpx>=0.27.0
+pydantic>=2.6.0
+python-dotenv>=1.0.1
+pytest>=8.0.0
+numpy>=1.26.0
+tiktoken>=0.6.0
